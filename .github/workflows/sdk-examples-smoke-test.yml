@@ -1,0 +1,68 @@
+name: sdk-examples-smoke-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '0 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-loopback:
+    runs-on: macos-14
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: README ↔ quickstart drift guard
+        run: bash scripts/check-readme-quickstart.sh
+
+      - name: Build Quickstart against local Pilot
+        working-directory: Examples/Quickstart
+        run: swift build -c debug
+
+      - name: Run Quickstart (must exit 0 and print address=)
+        working-directory: Examples/Quickstart
+        run: |
+          set -o pipefail
+          timeout 60 swift run Quickstart | tee /tmp/quickstart.out
+          grep -q '^address=' /tmp/quickstart.out
+          grep -q '^node_id=' /tmp/quickstart.out
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs-quickstart
+          path: |
+            /tmp/quickstart.out
+            ~/Library/Application Support/pilot/*.log
+          if-no-files-found: ignore
+
+  ios-simulator-smoke:
+    # Slow path — only runs nightly and on push to main, skipped on PRs by default.
+    if: github.event_name == 'schedule' || github.event_name == 'push'
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Boot iOS simulator
+        run: |
+          # Pick the first available iPhone runtime; README mentions iPhone 17 by default.
+          DEVICE=$(xcrun simctl list devices available --json \
+            | python3 -c "import json,sys; data=json.load(sys.stdin); \
+              [print(d['udid'],d['name']) for r,ds in data['devices'].items() for d in ds if d['name'].startswith('iPhone')][0]" \
+            | awk '{print $1}')
+          echo "Booting $DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+
+      - name: Run smoke script (info)
+        run: scripts/run-smoke-sim.sh info
+
+      - name: Run smoke script (alice)
+        run: scripts/run-smoke-sim.sh alice
